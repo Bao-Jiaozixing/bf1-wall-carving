@@ -1,21 +1,16 @@
-# Calibration checklist (new wall / new recording)
+# 校准清单
 
-Everything here is measured on a clean background image: either a screenshot
-without HUD or, for recordings, the temporal median of ~40 frames
-(`video_pipe.make_bg` / `calibrate.py --video`).
+所有测量在干净背景图上进行。截图直接使用；录像取 40 帧的时间中值作为背景，由 `calibrate.py --video` 生成，保存到 `work/vsample/bg_median.png`。
 
-| What | How | BF1 example |
-|---|---|---|
-| Stamp template | cut the single-strike close-up: fit a 2D quadratic to the background and subtract it -> 200x200 alpha npy | `assets/mark_template_200.npy` |
-| Wall rotation | per-column argmin (trim line) / argmax|grad| (baseboard), `polyfit(y~x)`, angle = atan(slope) | old screenshot 9.6 deg -> PIL `-9.6`; video wall 0.02 deg -> `0` |
-| Drawing RECT | between trim line (+~15 px) and baseboard (-~40 px); keep clear of minimap / hand / hammer / holding item | `(250, 95, 1350, 650)` = 1100x555 |
-| Crosshair / HUD | bright screen-space pixels near the centre; box + threshold tuned to the wall brightness | box `(940,525)-(980,555)`, `g>225`, dilate 1 px |
-| Recording brightness | median gray stats of the background (crosshair threshold, `k` factors) | 159.6-160.6, wall ~185-200 |
-| Source->wall mapping | ONE fixed transform for the whole film (full-frame / union bbox): scale + centre, never per-frame ink bbox | 480x360 -> 740x555 at (430, 95) |
-| Polarity | dark pixels = carved, white = bare wall; never auto-flip per frame | black-bg frames -> whole block carved, light shape left bare |
-| Shake check | phase-correlate a wall patch against the background over time; if occasionally >0.3 px you need the shift compensation | 8/1377 samples >1 px, max 4.2 px vertical |
+| 项目 | 方法 | BF1 实测值 |
+| --- | --- | --- |
+| 印章模板 | 单痕特写截图，二次曲面拟合背景后相减，得到 200×200 alpha 模板 | `assets/mark_template_200.npy` |
+| 墙面角度 | 每列在窗口内取最暗行作为压条线，梯度最大行作为踢脚线，`polyfit(y~x)` 求斜率 | 旧截图 9.6 度，PIL 角度取 -9.6；录像墙面 0.02 度，取 0 |
+| 绘制区 RECT | 位于压条线与踢脚线之间，上缘留 15 像素以上，下缘留 40 像素以上，避开小地图、手与工具 | (250, 95) 至 (1350, 650)，1100×555 |
+| 准星框 | 屏幕中心小框中灰度大于阈值的像素 | 框 (940, 525) 至 (980, 555)，阈值 225，膨胀 1 像素 |
+| 画面亮度 | 背景灰阶统计 | 159.6 至 160.6，墙面约 185 至 200 |
+| 源帧映射 | 全片使用同一变换，按整帧或并集框缩放并居中 | 480×360 映射到 740×555，位置 (430, 95) |
+| 极性 | 暗像素为凿痕，亮像素为留白，不逐帧翻转 | 黑底帧整块凿刻，亮形保留墙面 |
+| 抖动 | 相位相关测量墙面色块相对背景的位移 | 1377 个采样中 8 个超过 1 像素，最大 4.2 像素，方向竖直 |
 
-Run `python src/calibrate.py --video rec.mp4` to print slopes, grey stats and
-the crosshair box automatically, then edit the constants at the top of
-`src/gpu_fast_render.py` (RECT, PITCH, SEED, `mask_fixed`) and
-`src/video_pipe.py` (CROSS_BOX, PATCH, shift threshold).
+运行 `python src/calibrate.py --video rec.mp4 --write` 输出斜率、灰度统计与准星框，写入 `work/config.json`。之后如需手动调整，修改该文件或 `src/gpu_fast_render.py` 与 `src/video_pipe.py` 顶部的默认常量。

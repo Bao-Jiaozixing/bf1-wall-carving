@@ -1,23 +1,21 @@
-# Pitfalls (learned the hard way)
+# 问题记录
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| White diamond holes inside the carving on shake frames | phase-correlation compensation leaves sub-pixel residual; wall cracks then exceed `abs(gray-bg)>25` and get restored as "foreground" | foreground protection only OUTSIDE RECT+-110 px, and drop connected components < 500 px |
-| Figure "breathes" / rescales frame to frame | the union-crop branch re-crops and rescales every frame by its own ink bbox | one fixed mapping for all frames (`mask_fixed`): fit the full 480x360 frame into RECT |
-| Artwork is tilted | reused the trim angle of a different screenshot | always re-fit the trim slope for the current wall |
-| Crosshair covered / whole wall treated as crosshair | brightness threshold copied from a darker wall | small box around screen centre + higher threshold (`g>225`) |
-| GPU vs CPU diff of 1-2/255 | float rounding | acceptable; parity is checked against the formula, not against the mp4 |
-| Re-encoded mp4 differs from the reference (mean 0.39/255) | a +-1/255 input difference changes x264 decisions | not a regression; for bit-exact output keep inputs bit-identical |
-| ffmpeg 9 rejects `-vsync` | renamed option | `-fps_mode passthrough` |
-| Downloads slow / broken | mirrors rate-limit (429), resumed files get corrupted | fetch the single archive from a fast mirror, verify hash, extract locally |
-| "Is there a voice / video playing in the recording?" | - | 16 kHz mono + faster-whisper (VAD) returns 0 segments; loudness peaks coincide with shake timestamps (= artillery); inspect a spectrogram |
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 抖动帧图案内出现白色菱形空洞 | 位移补偿后存在亚像素残差，墙面裂纹的差分超过 25，被判定为前景并回填原像素 | 前景保护只在 RECT 外扩 110 像素之外生效；丢弃小于 500 像素的连通域 |
+| 图案随帧呼吸式缩放 | 定位分支按每帧自身 ink bbox 重新裁切缩放 | 全片使用固定映射，并集框一次确定 |
+| 图案相对墙面倾斜 | 沿用了另一张截图的压条线角度 | 每面墙重新拟合压条线斜率 |
+| 准星被覆盖，或整面墙被当作准星 | 阈值取自较暗的旧底图 | 屏幕中心小框配合较高阈值 225 |
+| GPU 与 CPU 单帧差 1 至 2/255 | 浮点舍入 | 可接受。一致性检查以公式计算值为对照，不以 mp4 为对照 |
+| 重编码后与参考视频平均差 0.39/255 | 输入存在 ±1/255 差异，x264 决策随之变化 | 不属于回归。需要逐位一致时保证输入逐位相同 |
+| ffmpeg 9 报 `-vsync` 无效 | 参数改名 | 使用 `-fps_mode passthrough` |
+| 资源下载缓慢或损坏 | 镜像限速 429，断点续传写入错误数据 | 由快镜像下载完整文件，校验哈希后在本地抽帧 |
+| 录像中是否混入人声或外放声音 | 未确认 | 16kHz 单声道 + faster-whisper VAD 返回 0 段；响度峰值与抖动时刻重合，判定为炮击；另检查频谱图 |
 
-Other notes
-- Noise fields in `finish_gpu` must be generated with `numpy.random.default_rng`
-  (fixed seeds) and cached once - do not use torch RNG.
-- Stamp variants are keyed by position hash, so the texture is anchored to the
-  wall and does not flicker between frames; only the silhouette edge changes.
-- Screen blend `1-(1-a)(1-b)` equals `1-exp(-sum(-log(1-a)))`: use `scatter_add_`
-  to stamp a thousand marks in one GPU pass (clamp a to 1-1e-6 first).
-- `phaseCorrelate(bg_patch, frame_patch)` returns the shift s such that
-  `warp(bg, +s)` matches the frame; shift the alpha layer by the same s.
+其他约束：
+
+- `finish_gpu` 的噪声场使用 `numpy.random.default_rng` 与固定种子生成，首次调用后缓存。不要改用 torch RNG。
+- 印章变体由位置哈希决定，纹理固定在墙面上，帧间不闪烁，变化的只有剪影边缘。
+- 屏幕叠加 1-(1-a)(1-b) 等于 1-exp(-Σ -log(1-a))，可用一次 `scatter_add_` 完成约一千枚印章的叠加。计算前将 a 限制在 1-1e-6 以内。
+- `phaseCorrelate(bg_patch, frame_patch)` 返回位移 s，满足 `warp(bg, +s)` 与当前帧重合。alpha 层使用相同位移平移。
+- 自动校准假定压条线斜率绝对值不超过 2 度。超出时需手动设置角度与 RECT。

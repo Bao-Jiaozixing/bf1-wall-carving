@@ -1,123 +1,129 @@
 # bf1-wall-carving
 
-把黑白剪影动画（Bad Apple!! 逐帧 480×360）用《战地 1》墙面上**真实锤击痕**一颗一颗「凿」到走廊白墙上。
-从游戏截图（静态图）到对着墙录的 1080p60 游戏录像（全片视频）都支持。
+把 Bad Apple 的黑白剪影帧渲染成《战地 1》墙面上的锤击痕图案。输入为一张白墙截图，或一段镜头正对墙面的静止录像；输出为静态图或 60fps 视频。
 
-Carve any black/white silhouette animation onto a wall in *Battlefield 1* screenshots or
-wall-facing gameplay recordings, using the game's real hammer-strike marks as stamps.
+演示素材中左下角玩家 ID 与小地图已打码。
 
 ![demo](assets/demo-sheet.jpg)
 
-> 演示素材中左下角的玩家 ID / 小地图已打码（马赛克）。
+5 秒样片含炮击抖动帧：`assets/demo-5s.gif`
 
-5 秒样片（含炮击抖动帧）：[`assets/demo-5s.gif`](assets/demo-5s.gif)
-
-## 原理（一句话）
-
-每一颗凿痕都是截图里抠出的真实痕迹（200×200 alpha 模板），**不放大不缩小、不新造痕迹**；
-它们按泊松蓝噪声落在墙坐标上（位置哈希决定每颗的镜像/旋转/缩放/亮度 → 帧间纹理不闪），
-剪影只是一张「哪些候选点被凿」的掩码 —— 形从一颗颗真痕迹里长出来。
-之后叠尘点、grain/blur/halo 收尾，再乘两层带噪声的低频扩散晕，最后 `out = frame·(1 − α·(1−k))` 乘性合成。
-
-- **静态单帧**：`src/bad_apple_wall.py`（CPU，numpy/PIL/scipy）
-- **GPU 快速版**：`src/gpu_fast_render.py`（印章库一次建好常驻显存 → 每帧 GPU `scatter_add_` 屏幕叠加 + GPU 收尾；实测 0.10 s/帧）
-- **视频**：`src/video_pipe.py`（逐帧：相位相关测炮击抖动 → 平移 α 层补偿 → 前景保护（手/锤）→ 准星原像素回填 → GPU 合成 → raw 直通 ffmpeg）
-
-## 仓库结构
+## 依赖
 
 ```
-src/
-  _brush.py            印章内核：模板加载 / variant() 随机变体 / paste_max / _finish / _compose
-  wall_art.py          STYLE_DENT 参数 + edge_specks 尘点（+ 原文字/字母模式）
-  bad_apple_wall.py    单帧 / 片段 CPU 渲染（旧 9.6° 截图底图）
-  gpu_fast_render.py   GPU 版：建印章库、出 alpha（mask_fixed / splat_gpu / finish_gpu）
-  video_pipe.py        视频接入（抖动补偿 / 前景遮罩 / 准星 / ffmpeg 管道）
-  calibrate.py         换素材时自动量压条斜率、墙亮度、准星框
-  fetch_frames.py      逐帧下载器（多镜像回退）
-assets/
-  mark_template_200.npy   单枚真实锤击痕 alpha 模板（200×200）
-  mark_bp_texture_72.npy  mottle 纹理
-  base-wall.jpg           静态底图（持锤对白墙 1920×1080）
-  demo-5s.gif / demo-sheet.jpg   效果演示
-docs/
-  calibration.md       换墙/换录像时的预校准清单
-  pitfalls.md          踩过的坑与修法
+pip install -r requirements.txt
 ```
+
+GPU 路径另需 CUDA 版 PyTorch：
+
+```
+pip install torch --index-url https://download.pytorch.org/whl/cu124
+```
+
+视频合成需要 ffmpeg 位于 PATH。
 
 ## 快速开始
 
-```bash
-pip install numpy scipy pillow opencv-python
-# GPU 路径（可选）：pip install torch --index-url https://download.pytorch.org/whl/cu124
-# 视频编码需要 ffmpeg 在 PATH 上
+### 1. 准备 Bad Apple 帧
 
-# 1) Bad Apple 帧（480×360，6572 帧）：下载 bad_apple_video.mp4 后本地抽帧
-#    https://github.com/wttdotm/bad_apple_resources  (bad_apple_video.mp4 7.3 MB)
-mkdir -p work/vframes3
+下载 `bad_apple_video.mp4`，来源为 wttdotm/bad_apple_resources，480×360，6572 帧。抽帧命令：
+
+```
 ffmpeg -i bad_apple_video.mp4 -fps_mode passthrough -start_number 1 work/vframes3/f%04d.png
-
-# 2) 静态单帧（CPU，底图 assets/base-wall.jpg）
-python src/bad_apple_wall.py --frames 4950 --frame-dir work/vframes3 --out out_4950.png
-
-# 3) GPU 流程
-python src/gpu_fast_render.py bank            # 建印章库 → work/bank_v2.npz（约 12 s）
-python src/gpu_fast_render.py 4950            # 输出 alpha_4950.npy
-
-# 4) 叠到墙面对录的视频（5 秒样片，含炮击抖动）
-python src/video_pipe.py --video wall.mp4 --t0 195 --ba 4950 --n 150 --out sample.mp4 \
-       --audio bad_apple_audio.mp3
-
-# 5) 自动校准（换素材：一张白墙截图 或 一段墙前静止视频）
-python src/calibrate.py --video wall.mp4 --write     # 或 --image shot.png --write
-#    → work/config.json：角度、可画区 RECT、准星框+阈值、抖动检测 patch
-#    gpu_fast_render.py / video_pipe.py 会自动读取（无 config 时用 BF1 默认值）
 ```
 
-说明：自动校准假设**镜头正对墙**（压条斜率 |angle| ≤ 2°；正对录一段静止视频或截一张图即可）。
-斜拍截图请用 `bad_apple_wall.py` 并手动设 `ANGLE` / `RECT`（该脚本自带旧 9.6° 演示常量）。
+### 2. 校准输入画面
 
-## 主要参数（都有来由，见 docs/）
+```
+python src/calibrate.py --video wall.mp4 --write
+```
+
+或对截图：
+
+```
+python src/calibrate.py --image shot.png --write
+```
+
+脚本测量压条线斜率、踢脚线位置、屏幕中心亮像素，写出 `work/config.json`。`gpu_fast_render.py` 与 `video_pipe.py` 读取该文件；文件缺失时使用 BF1 默认常量。自动校准适用于镜头正对墙面的情况，压条线斜率绝对值不超过 2 度。斜拍截图使用 `bad_apple_wall.py`，手动设置 `ANGLE` 与 `RECT`。
+
+### 3. 单帧渲染
+
+CPU：
+
+```
+python src/bad_apple_wall.py --frames 4950 --frame-dir work/vframes3 --out out_4950.png
+```
+
+GPU：
+
+```
+python src/gpu_fast_render.py bank
+python src/gpu_fast_render.py 4950
+```
+
+### 4. 视频合成
+
+```
+python src/video_pipe.py --video wall.mp4 --t0 195 --ba 4950 --n 150 --out sample.mp4 --audio bad_apple_audio.mp3
+```
+
+`--t0` 为录像起始秒，`--ba` 为首帧 Bad Apple 帧号，`--n` 为使用的 Bad Apple 帧数。
+
+全片 3:39 的合成方式：分为 4 段并行渲染，段号 k 取 0 至 3，参数为 `--t0 60+k*1643/30 --ba 1+k*1643 --n 1643`，输出段文件后以 `concat -c copy` 合并，再混入 `bad_apple_audio.mp3`。
+
+## 处理流程
+
+1. 印章来自截图抠出的真实锤击痕模板 `assets/mark_template_200.npy`，尺寸不缩放。每枚印章按位置哈希生成镜像、旋转、缩放、亮度上的小幅变体，同一墙面坐标上的印章在不同帧中保持不变。
+2. 候选落点由泊松蓝噪声在绘制区内一次生成，全片共用。每帧取落在剪影蒙版内的候选点。
+3. GPU 路径对选中印章执行 `scatter_add_` 屏幕叠加。屏幕叠加与逐枚相乘等价，形式为 1-exp(-Σ -log(1-a))。
+4. 收尾包含 grain、blur、halo、noise 与两层噪声调制的低频扩散晕。噪声场固定随机种子，首次调用生成后缓存。
+5. 合成公式为 `out = frame * (1 - alpha * (1 - k))`，`k` 取 0.30、0.31、0.34。
+6. 视频路径逐帧计算相对时间中值背景的相位相关位移，用于炮击抖动补偿；先用前景差分保护手部与工具，再回填屏幕空间准星的原像素。
+
+## 参数
 
 | 参数 | 值 | 说明 |
-|---|---|---|
-| `pitch` | 13.5 | 泊松候选点间距（px）。更小=太密（9/12 被否） |
-| 印章 | `STYLE_DENT` | mark_scale 0.145（≈20px），scale_var 0.9–1.25，blur 1.0，amax 0.92，apow 1.35，halo 3.4/0.42 |
-| 扩散晕 | `HALO2=[(8,.50),(20,.30)]` | × 2.6σ 低频噪声 `clip(0.72+0.55nz, .25, 1.5)` |
-| 尘点 | `specks=420, rad=26, a=(.02,.11), r=(.35,1.5)` | `wa.edge_specks` |
-| 合成 | `k=(0.30, 0.31, 0.34)` | `out = frame·(1 − α·(1−k))` |
-| 画幅 | RECT (250,95)–(1350,650) | 新录屏（正对墙，0°）：480×360 → 740×555 @ (430,95) |
-| 旧静态底图 | RECT (708,290)–(1212,614)，angle −9.6° | 压条右低 9.6° |
-| 准星 | box (940,525)–(980,555)，g>225，膨胀 1px | 屏幕空间，原像素回填 |
+| --- | --- | --- |
+| `pitch` | 13.5 | 泊松候选点间距，单位像素。取值 9 或 12 时图案过密，不采用 |
+| 印章样式 | `STYLE_DENT` | mark_scale 0.145，scale_var 0.9 至 1.25，blur 1.0，amax 0.92，apow 1.35，halo_sigma 3.4，halo_gain 0.42 |
+| 扩散晕 | `HALO2 = [(8.0, 0.50), (20.0, 0.30)]` | 乘 2.6 倍标准差噪声，限幅 0.25 至 1.5 |
+| 尘点 | specks 420，半径 26 | alpha 0.02 至 0.11，尺寸 0.35 至 1.5 |
+| 合成系数 | k = 0.30, 0.31, 0.34 | 通道顺序 R、G、B |
+| 视频画幅 | RECT (250, 95) 至 (1350, 650) | 对应正对墙面的 1080p 录像，源帧 480×360 映射到 740×555，位置 (430, 95) |
+| 静态底图 | RECT (708, 290) 至 (1212, 614)，角度 -9.6 度 | 对应 `assets/base-wall.jpg`，压条线右低 9.6 度 |
+| 准星保护 | 框 (940, 525) 至 (980, 555)，灰度大于 225 | 膨胀 1 像素，回填原像素 |
 
-## 视频抖动处理（关键）
+## 抖动处理
 
-- 逐帧相位相关 `phaseCorrelate(bg_patch, frame_patch)` → 位移 (dx,dy)；`warp(α, +s)` 让图案贴住墙。
-- 前景保护（手/锤/持握物）= `abs(gray − bg_shifted) > 25` 膨胀 3px **但 RECT 外扩 110px 内一律清零** + 连通域 <500px 丢弃。
-  （否则炮击抖动那几帧的亚像素残差会把墙上裂纹判成前景 → 图案里出白洞。）
-- 60fps 录屏 = 30fps 源帧 ×2；GPU 合成 → raw BGR 直通 ffmpeg（`libx264 -crf 16`）。
-- 全片 3:39：4 段并行（段 k：`--t0 60+k*1643/30 --ba 1+k*1643 --n 1643`）→ `concat -c copy` → 混 `bad_apple_audio.mp3`。
+录像中的炮击会造成 1 至 4 像素的整体位移。处理方式如下：
 
-## 性能实测（RTX 30 系显卡 / Ampere 级）
+1. 每帧与时间中值背景做相位相关，得到位移 dx、dy。位移超过 0.35 像素时，将 alpha 层按相同位移平移，背景同时平移用于前景差分。
+2. 前景差分取 `abs(gray - bg) > 25` 并膨胀 3 像素。绘制区外扩 110 像素范围内清空前景标记，连通域小于 500 像素的块丢弃。该规则用于避免抖动帧中墙面纹理被误判为前景，导致图案内部出现未压暗的亮像素。
+3. 60fps 视频中每帧 Bad Apple 图像使用两次。合成结果以 BGR 原始帧写入 ffmpeg，编码参数 `libx264 -crf 16`。
+
+## 性能
+
+测试环境为 RTX 30 系显卡。
 
 | 阶段 | 耗时 |
-|---|---|
-| 印章库（2145 个候选，S=68） | 12.5 s（一次） |
-| alpha（GPU，单进程） | 0.10 s/帧 |
-| 视频帧（GPU 合成，单进程） | 0.17 s/帧 |
-| 全片 3:39（6572 α + 13144 帧，4 段并行） | **34 分钟** |
-| 同样画幅 CPU 版（14 进程） | 约 5 小时 |
+| --- | --- |
+| 印章库构建，2145 个候选 | 12.5 秒，一次 |
+| alpha 生成，GPU，单进程 | 0.10 秒每帧 |
+| 视频帧合成，GPU，单进程 | 0.17 秒每帧 |
+| 全片 3:39，6572 帧 alpha 加 13144 帧视频，4 段并行 | 34 分钟 |
+| 同画幅 CPU 14 进程 | 约 5 小时 |
 
-## 验收（量化）
+## 验收
 
-- GPU vs CPU alpha 逐像素最大差 ≤ 2/255（>2 为 0）
-- 逐帧洞检查（`gS − gO·(1−α·(1−k̄)) > 40 且 α>0.25`，排除准星）= 0 像素
-- 准星与原帧差仅编码噪声（≤15/255）
-- `ffprobe`：帧数 = 源帧数×2（60fps），时长与音频一致
+- GPU 与 CPU 的 alpha 逐像素最大差不超过 2/255，差值大于 2 的像素数为 0。
+- 逐帧空洞检查：按 `gS - gO*(1 - a*(1-k̄)) > 40` 且 `a > 0.25` 统计，排除准星框后像素数为 0。
+- 准星区域与源帧的差仅为编码噪声，最大不超过 15/255。
+- ffprobe 检查：60fps 输出帧数为源帧数两倍，时长与音频一致。
+- 抽帧拼图检查：图案与墙面水平线平行，无空洞，HUD 与手部完整。
 
-## 版权与声明
+## 许可与版权
 
-- 代码与文档：**CC BY-SA 4.0**（见 `LICENSE`）。
-- 《Bad Apple!!》影绘及其音频版权归原作者/上海爱丽丝幻乐团等权利人所有；
-  `assets/mark_template_200.npy`、`base-wall.jpg`、演示 GIF/截图 来自《战地 1》
-  （EA/DICE）画面截图，仅作非商业的粉丝示例/技术演示使用。
-- 本仓库**不包含**游戏录像、Bad Apple 原始帧或音频；请自备素材。
+- 代码与文档采用 CC BY-SA 4.0，见 `LICENSE`。
+- Bad Apple 影绘与音频版权归原作者及上海爱丽丝幻乐团等权利人所有。
+- `assets/mark_template_200.npy`、`assets/base-wall.jpg` 与演示 GIF 来自《战地 1》画面截图，版权归 EA DICE 所有，仅用于非商业演示。
+- 仓库不包含游戏录像、Bad Apple 原始帧与音频。

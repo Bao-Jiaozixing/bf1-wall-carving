@@ -1,0 +1,8 @@
+numpy
+scipy
+pillow
+opencv-python
+
+# GPU path (gpu_fast_render.py / video_pipe.py) additionally needs CUDA torch:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+# and ffmpeg on PATH for video encoding.
